@@ -28,6 +28,9 @@
         restart_policy: unless-stopped
         published_ports:
           - "127.0.0.1:{{ app_port }}:8080"
+        comparisons:
+          image: strict
+          ports: strict
 
     - name: Wait until /health answers 200 with the expected JSON
       ansible.builtin.uri:
