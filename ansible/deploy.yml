@@ -1,0 +1,46 @@
+---
+- name: Deploy student-app locally with Docker
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    container_name: student-app
+    app_port: "18080"
+
+  pre_tasks:
+    - name: Make sure the image tag was passed in
+      ansible.builtin.assert:
+        that:
+          - image is defined
+          - image | length > 0
+        fail_msg: >-
+          Pass the already built local image, e.g.
+          -e image=student-app:12-abc1234
+        quiet: true
+
+  tasks:
+    - name: Run the container from the requested image
+      community.docker.docker_container:
+        name: "{{ container_name }}"
+        image: "{{ image }}"
+        state: started
+        restart_policy: unless-stopped
+        published_ports:
+          - "127.0.0.1:{{ app_port }}:8080"
+
+    - name: Wait until /health answers 200 with the expected JSON
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ app_port }}/health"
+        return_content: true
+        status_code: 200
+      register: health
+      until: health.status == 200 and health.json.status | default("") == "ok"
+      retries: 15
+      delay: 2
+
+    - name: Report what is running
+      ansible.builtin.debug:
+        msg: >-
+          {{ container_name }} is serving on 127.0.0.1:{{ app_port }}
+          from image {{ image }}

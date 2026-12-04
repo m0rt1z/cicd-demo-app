@@ -112,3 +112,92 @@ Freelance Software & Systems Developer | Technical Writer
 ## 📚 License
 
 This project is licensed under the MIT License – see the `LICENSE` file for details.
+
+---
+
+## Локальный CI/CD: Jenkins + Docker + Ansible (практическая работа №2)
+
+Всё выполняется в одной Linux-среде: Jenkins, Docker Engine, Docker CLI и Ansible
+находятся на одном хосте. Вторая ВМ и SSH не используются, образ никуда не
+переносится (`docker save`/`load` не нужен) — он уже в локальном Docker Engine.
+
+### Структура, добавленная для работы
+
+```
+├── src/app.py            HTTP-обёртка над src/calculator.py (stdlib http.server)
+├── tests/test_http.py    тесты HTTP-логики (без постоянного фонового сервера)
+├── Dockerfile            python:3.12-slim, непривилегированный пользователь, HEALTHCHECK
+├── .dockerignore         .git, .venv, __pycache__, coverage-файлы, tests, ansible
+├── Jenkinsfile           Declarative Pipeline (единственный экземпляр — здесь, в Git)
+└── ansible/deploy.yml    деплой на localhost (connection: local)
+```
+
+### Проверка вручную
+
+```bash
+python3 -m unittest discover -s tests -v
+coverage run -m unittest discover -s tests
+coverage xml -o coverage.xml
+flake8 src tests
+```
+
+### Docker
+
+```bash
+docker build -t student-app:local .
+docker run --rm -d --name student-app -p 127.0.0.1:18080:8080 student-app:local
+curl http://127.0.0.1:18080/health
+curl "http://127.0.0.1:18080/add?a=2&b=3"
+```
+
+### Ansible (деплой на localhost)
+
+```bash
+ansible-playbook --syntax-check ansible/deploy.yml
+ansible-playbook ansible/deploy.yml -e image=student-app:local -e app_port=18080
+```
+
+Playbook использует `hosts: localhost`, `connection: local`, `gather_facts: false`
+и модуль `community.docker.docker_container` с постоянным именем контейнера
+`student-app`. Сервис доступен только на `127.0.0.1:APP_PORT`.
+
+### Как остановить и удалить только свой учебный контейнер
+
+```bash
+docker stop student-app
+docker rm student-app
+```
+
+### Почему здесь не нужен SSH
+
+Jenkins собирает образ тем же `docker` CLI, который обращается к тому же
+локальному Docker Engine. Ansible запускается на этом же хосте
+(`connection: local`), поэтому образ не нужно никуда передавать: он уже доступен
+локально. Ключи, inventory удалённого хоста и `docker save`/`load` не требуются.
+
+### Как проверяется идемпотентность
+
+`docker_container` сравнивает желаемую конфигурацию с фактической. Повторный
+запуск playbook с тем же тегом образа и тем же портом не создаёт второй контейнер
+и не перезапускает существующий. Новый контейнер поднимается только когда меняется
+тег образа (например, номер сборки) или порт. Проверить:
+
+```bash
+docker ps --filter name=student-app --format '{{.Names}} {{.Image}} {{.Ports}}'
+ansible-playbook ansible/deploy.yml -e image=student-app:local -e app_port=18080 --check
+```
+
+### Параметры Jenkins Job
+
+| Параметр | Тип | По умолчанию | Назначение |
+|---|---|---|---|
+| REPO_URL | String | URL собственного Fork | источник кода для Checkout |
+| GIT_BRANCH | String | master | ветка для Checkout |
+| RUN_TESTS | Boolean | true | выполнять ли тесты |
+| DEPLOY | Boolean | false | разрешать ли локальный деплой |
+| APP_PORT | String | 18080 | порт хоста (только 127.0.0.1) |
+
+`DEPLOY=true` при `RUN_TESTS=false` запрещён: pipeline падает на Validate до
+развёртывания. Jenkinsfile хранится только в этом репозитории; Job использует
+режим «Pipeline script from SCM» и берёт его отсюда, поэтому второй копии
+скрипта в конфигурации Job нет.
